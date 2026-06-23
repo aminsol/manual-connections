@@ -14,6 +14,7 @@ The scripts were written so that they are easy to read and to modify. The code a
 
 - [Dependencies](#dependencies)
 - [Disclaimers](#disclaimers)
+- [Dedicated IP (WireGuard) — generate_pia_wg.sh](#dedicated-ip-wireguard--generate_pia_wgsh)
 - [Confirmed distributions](#confirmed-distributions)
 - [3rd Party Repositories](#3rd-party-repositories)
 - [PIA Port Forwarding](#pia-port-forwarding)
@@ -37,6 +38,74 @@ In order for the scripts to work (probably even if you do a manual setup), you w
  * For battle-tested security, please use the official PIA App, as it was designed to protect you in all scenarios.
  * This repo is really fresh at this moment, so please take into consideration the fact that you will probably be one of the first users that use the scripts.
  * Though we support research of open source technologies, we can not provide official support for all FOSS platforms, as there are simply too many platforms (which is a good thing). That is why we link 3rd Party repos in this README. We can not guarantee the quality of the code in the 3rd Party Repos, so use them only if you understand the risks.
+
+## Dedicated IP (WireGuard) — generate_pia_wg.sh
+
+`generate_pia_wg.sh` (added in this fork) generates a ready-to-paste WireGuard
+`.conf` for a **PIA Dedicated IP (DIP)**, without root and without bringing up a
+tunnel. It is aimed at importing the config into a router's custom WireGuard
+client (e.g. GL.iNet AXT1800), and it runs on macOS as well as Linux.
+
+```bash
+cp .env.example .env      # fill in PIA_USER, PIA_PASS, DIP_TOKEN (any omitted value is prompted)
+./generate_pia_wg.sh      # writes ./pia.conf
+```
+
+The script: gets a 24h auth token → validates the DIP token via the
+`dedicated_ip` API (returns your IP, cert hostname/`cn`, and expiry) → registers
+a **fresh** key against the DIP server → writes `pia.conf`. `.env` and `pia.conf`
+are git-ignored because they contain secrets.
+
+### Key learnings (why a hand-rolled DIP config often "registers OK but never handshakes")
+
+These are the non-obvious gotchas discovered while getting a DIP config working;
+they are the reason the bundled `connect_to_wireguard_with_token.sh` DIP path can
+silently fail:
+
+* **The DIP `addKey` auth username needs a device-identifier suffix.** Use HTTP
+  basic auth `dedicated_ip_<DIP_TOKEN>_<random8>:<dip_ip>`, *not* bare
+  `dedicated_ip_<DIP_TOKEN>`. The bare form returns `{"status":"OK"}` with a peer
+  IP, but the key is not bound — so the handshake never completes (you see
+  bytes *sent* and `0` *received*). Adding the random per-device id fixes it.
+  See [issue #84](https://github.com/pia-foss/manual-connections/issues/84) and
+  [#194](https://github.com/pia-foss/manual-connections/issues/194).
+* **A Dedicated IP never appears in the public server list**
+  (`serverlist.piaservers.net`). Its absence there is normal and is *not*
+  evidence the endpoint was retired. Discover its address/hostname via the
+  `dedicated_ip` API (or `get_dip.sh`), not the server list.
+* **The DIP server's public key is stable.** Regenerating only changes your
+  private key and assigned peer `Address`; the `[Peer] PublicKey` and `Endpoint`
+  stay the same across regenerations.
+* **TCP-reachable ≠ WireGuard-working.** `addKey` is HTTPS over **TCP** 1337;
+  the tunnel is **UDP** 1337. A successful `curl`/`nc` to TCP 1337 says nothing
+  about whether handshakes work. Test the actual UDP handshake.
+* **Never test/generate while connected to PIA on the same machine.** Routing to
+  a PIA IP from inside the PIA tunnel makes the endpoint look unreachable
+  (false "connection refused"). Disconnect PIA first.
+
+### Verifying a handshake (no full-tunnel takeover)
+
+Bring the config up with PIA's internal range only, so it does not hijack your
+default route, and check for a handshake:
+
+```bash
+grep -v '^DNS' pia.conf | sed 's#AllowedIPs = .*#AllowedIPs = 10.0.0.0/8#' > /tmp/piatest.conf
+sudo wg-quick up /tmp/piatest.conf
+sleep 3
+sudo wg show          # look for: latest handshake: N seconds ago  +  received > 0 B
+sudo wg-quick down /tmp/piatest.conf
+rm -f /tmp/piatest.conf
+```
+
+`latest handshake` with received bytes > 0 means the config is good; load
+`pia.conf` into the router as-is.
+
+### macOS notes
+
+* Install deps with Homebrew: `brew install wireguard-tools jq` (`curl` is built in).
+* The bundled `get_token.sh` / `get_dip.sh` / `run_setup.sh` require root and use
+  Linux-only conveniences (`/opt`, GNU `date -d`, `wg-quick` connect, `resolvconf`).
+  `generate_pia_wg.sh` avoids all of these — it only writes a file.
 
 ## Confirmed Distributions
 
